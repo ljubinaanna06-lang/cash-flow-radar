@@ -115,6 +115,49 @@ jobs:
                 await page.locator('#calRows tr').filter({hasText:'AUDIT mandatory expense'}).locator('[data-delete]').click();
                 assert.deepEqual(await kpis(),baseline);
                 console.log('FINANCIAL CRUD PASS: add, edit, delete, reload, cash gap, restore baseline');
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('in');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationName').fill('<img src=x onerror="window.auditXss=1">');
+                await page.locator('#operationParty').fill('DEMO security');
+                for(const amount of ['0','-1','1.5','']){
+                  await page.locator('#operationAmount').fill(amount);
+                  assert.equal(await page.locator('#operationForm').evaluate(e=>e.checkValidity()),false);
+                  await page.locator('#operationForm button[type="submit"]').click();
+                  assert.ok(await page.locator('#operationDialog').isVisible());
+                  assert.deepEqual(await kpis(),baseline);
+                }
+                await page.locator('#operationAmount').fill('100');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.equal(await page.locator('#calRows img').count(),0);
+                assert.equal(await page.evaluate(()=>window.auditXss),undefined);
+                assert.equal((await kpis())[3],baseline[3]+100);
+                const isolated=await browser.newPage();
+                try{
+                  await isolated.goto('http://127.0.0.1:4173/');
+                  assert.equal(await isolated.evaluate(()=>localStorage.getItem('cash-flow-radar-operations-v1')),null);
+                }finally{await isolated.close()}
+                page.once('dialog',d=>d.dismiss());
+                await page.locator('#resetDemo').click();
+                assert.equal((await kpis())[3],baseline[3]+100);
+                page.once('dialog',d=>d.accept());
+                await page.locator('#resetDemo').click();
+                assert.deepEqual(await kpis(),baseline);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                await page.evaluate(()=>{
+                  const o={id:'USER-audit',kind:'in',date:'2026-12-01',amount:100,name:'Audit',party:'Demo',mandatory:false};
+                  localStorage.setItem('cash-flow-radar-operations-v1',JSON.stringify({edits:[],deleted:[],added:[o,o,{...o,id:'USER-invalid',date:'2026-02-30'}]}));
+                });
+                await page.reload({waitUntil:'networkidle'});
+                assert.equal((await kpis())[3],baseline[3]+100);
+                await page.evaluate(()=>localStorage.setItem('cash-flow-radar-operations-v1','{broken'));
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                page.once('dialog',d=>d.accept());
+                await page.locator('#resetDemo').click();
+                console.log('DEMO SAFETY PASS: invalid amounts, escaped HTML, isolated contexts, reset, duplicate IDs, invalid dates, malformed storage');
+
               }
               const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
               if(pageWidth>width+1){
@@ -132,7 +175,7 @@ jobs:
           JS
       - name: Upload visual evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: radar-responsive-screenshots
           path: radar-screenshots/
