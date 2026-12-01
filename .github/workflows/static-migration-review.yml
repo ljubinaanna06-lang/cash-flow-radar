@@ -74,6 +74,48 @@ jobs:
                 assert.ok(metrics.documentWidth<=width+1,'Overflow in '+section+' at '+width);
                 for(const t of metrics.tables)if(t.scrollWidth>t.clientWidth+1)assert.ok(t.moved>0 && ['auto','scroll'].includes(t.overflow),'Table cannot scroll in '+section);
               }
+              if(width===1440){
+                const kpis=async()=>{const v=await page.locator('#kpis .kpi strong').allTextContents();return v.slice(0,5).map(s=>Number(s.replace(/[^0-9-]/g,'')))};
+                const baseline=[2400000,21500000,13277000,10623000,5352000];
+                assert.deepEqual(await kpis(),baseline);
+                await page.locator('[data-page="calendar"]').click();
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('in');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationAmount').fill('500000');
+                await page.locator('#operationName').fill('AUDIT receipt');
+                await page.locator('#operationParty').fill('DEMO audit');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,22000000,13277000,11123000,5852000]);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),[2400000,22000000,13277000,11123000,5852000]);
+                await page.locator('[data-page="calendar"]').click();
+                const row=page.locator('#calRows tr').filter({hasText:'AUDIT receipt'});
+                await row.locator('[data-edit]').click();
+                await page.locator('#operationAmount').fill('750000');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,22250000,13277000,11373000,6102000]);
+                page.once('dialog',d=>d.accept());
+                await row.locator('[data-delete]').click();
+                assert.deepEqual(await kpis(),baseline);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                await page.locator('[data-page="calendar"]').click();
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('out');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationAmount').fill('7000000');
+                await page.locator('#operationName').fill('AUDIT mandatory expense');
+                await page.locator('#operationParty').fill('DEMO audit');
+                await page.locator('#operationMandatory').check();
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,21500000,20277000,3623000,-1648000]);
+                assert.equal(await page.locator('#radar').getAttribute('data-state'),'danger');
+                page.once('dialog',d=>d.accept());
+                await page.locator('#calRows tr').filter({hasText:'AUDIT mandatory expense'}).locator('[data-delete]').click();
+                assert.deepEqual(await kpis(),baseline);
+                console.log('FINANCIAL CRUD PASS: add, edit, delete, reload, cash gap, restore baseline');
+              }
               const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
               if(pageWidth>width+1){
                 const offenders=await page.evaluate(()=>[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,id:el.id,cls:typeof el.className==='string'?el.className:'',left:Math.round(r.left),right:Math.round(r.right),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth}}).filter(o=>o.right>innerWidth+1 || o.left< -1).sort((a,b)=>b.right-a.right).slice(0,30));
