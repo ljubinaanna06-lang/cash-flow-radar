@@ -47,14 +47,16 @@ for(let i=ops.length-1;i>=0;i--){const o=ops[i],key=[o.kind,o.date,o.name,o.part
 // Корректировки плановых операций хранятся отдельно от исходного DEMO-набора.
 const BASE_OPS=ops.map(o=>({...o}));
 const OPS_KEY="cash-flow-radar-operations-v1";
+const validDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T12:00:00Z"))&&new Date(s+"T12:00:00Z").toISOString().slice(0,10)===s;
 function loadOperations(){try{
  const saved=JSON.parse(localStorage.getItem(OPS_KEY)||"null");
  if(!saved||!Array.isArray(saved.edits)||!Array.isArray(saved.added)||!Array.isArray(saved.deleted))return;
  const edits=new Map(saved.edits.filter(x=>x&&typeof x.id==="string").map(x=>[x.id,x]));
  const deleted=new Set(saved.deleted);
- const validate=o=>o&&typeof o.id==="string"&&["in","out"].includes(o.kind)&&/^\d{4}-\d{2}-\d{2}$/.test(o.date)&&Number.isSafeInteger(o.amount)&&o.amount>0&&typeof o.name==="string"&&typeof o.party==="string"&&typeof o.mandatory==="boolean";
+ const validate=o=>o&&typeof o.id==="string"&&["in","out"].includes(o.kind)&&validDate(o.date)&&Number.isSafeInteger(o.amount)&&o.amount>0&&typeof o.name==="string"&&typeof o.party==="string"&&typeof o.mandatory==="boolean";
  const updated=BASE_OPS.filter(o=>!deleted.has(o.id)).map(o=>{const e=edits.get(o.id);return e&&validate(e)?{...o,...e,id:o.id,contract:o.contract}:o});
- const added=saved.added.filter(o=>validate(o)&&o.id.startsWith("USER-")&&!BASE_OPS.some(b=>b.id===o.id));
+ const ids=new Set(BASE_OPS.map(o=>o.id));
+ const added=saved.added.filter(o=>{if(!validate(o)||!o.id.startsWith("USER-")||ids.has(o.id))return false;ids.add(o.id);return true}).map(o=>({id:o.id,kind:o.kind,date:o.date,amount:o.amount,name:o.name,party:o.party,mandatory:o.kind==="out"&&o.mandatory}));
  ops.splice(0,ops.length,...updated,...added);
  }catch(e){/* Неверные сохранённые данные не ломают демо */}}
 function saveOperations(){try{
@@ -112,7 +114,7 @@ function saveOperation(e){
  e.preventDefault();const form=$("operationForm");if(!form.reportValidity())return;
  const id=$("operationId").value,old=id?ops.find(o=>o.id===id):null;
  const date=$("operationDate").value,amount=Number($("operationAmount").value),name=$("operationName").value.trim(),party=$("operationParty").value.trim();
- if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){alert("Некорректная дата. Выберите дату в календаре.");return}if(!Number.isSafeInteger(amount)||amount<=0){alert("Сумма должна быть положительным целым числом.");return}if(!name){alert("Заполните наименование операции.");return}if(!party){alert("Заполните контрагента.");return}
+ if(!validDate(date)){alert("Некорректная дата. Выберите дату в календаре.");return}if(!Number.isSafeInteger(amount)||amount<=0){alert("Сумма должна быть положительным целым числом.");return}if(!name){alert("Заполните наименование операции.");return}if(!party){alert("Заполните контрагента.");return}
  const operation={...(old||{}),id:old?.id||"USER-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),kind:$("operationKind").value,date,amount,name,party,mandatory:$("operationMandatory").checked};
  if(operation.kind==="in")operation.mandatory=false;
  if(old)ops.splice(ops.indexOf(old),1,operation);else ops.push(operation);
@@ -140,6 +142,7 @@ $("addOperation").onclick=()=>openOperation();$("operationCancel").onclick=()=>$
 document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});document.querySelectorAll("#horizon button").forEach(b=>b.onclick=()=>{days=+b.dataset.days;saveScenario();render()});$("calFilter").onchange=e=>{filter=e.target.value;calendar()};
 for(const [id,key] of [["receipt","receipt"],["expense","expense"],["receiptShift","receiptShift"],["expenseShift","expenseShift"],["saving","saving"]])$(id).oninput=e=>{scenario[key]=["receiptShift","expenseShift","saving"].includes(key)?+e.target.value:e.target.value;saveScenario();render()};
 $("reset").onclick=()=>{scenario=defaultScenario();refreshSelectors();saveScenario();for(const key of Object.keys(scenario))$(key).value=scenario[key];render()};
+$("resetDemo").onclick=()=>{if(!confirm("Восстановить исходные демоданные? Все изменения операций и сценария в этом браузере будут удалены."))return;try{localStorage.removeItem(OPS_KEY);localStorage.removeItem(STORAGE_KEY)}catch(e){alert("Не удалось очистить хранилище браузера.");return}ops.splice(0,ops.length,...BASE_OPS.map(o=>({...o})));days=90;filter="all";$("calFilter").value=filter;scenario=defaultScenario();refreshSelectors();for(const key of Object.keys(scenario))$(key).value=scenario[key];render()};
 for(const n of [30,90,180]){const a=calc(n);if(a.end!==OPENING+a.inflow-a.outflow||a.min!==Math.min(...a.series.map(x=>x.balance)))throw Error("Нарушена сверка денежных потоков")}
 render();
 })();
