@@ -58,6 +58,10 @@ jobs:
               await page.locator('#reset').click();
               assert.equal(await page.locator('#saving').inputValue(),'0');
               const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
+              if(pageWidth>width+1){
+                const offenders=await page.evaluate(()=>[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,id:el.id,cls:typeof el.className==='string'?el.className:'',left:Math.round(r.left),right:Math.round(r.right),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth}}).filter(o=>o.right>innerWidth+1 || o.left< -1).sort((a,b)=>b.right-a.right).slice(0,30));
+                console.log('OVERFLOW_OFFENDERS',JSON.stringify({width,pageWidth,offenders}));
+              }
               assert.ok(pageWidth<=width+1,'Horizontal page overflow: viewport '+width+', content '+pageWidth);
               assert.deepEqual(external,[]);
               assert.deepEqual(errors,[]);
