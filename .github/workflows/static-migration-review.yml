@@ -24,13 +24,14 @@ jobs:
           python3 -m http.server 4173 --bind 127.0.0.1 >/tmp/radar-http.log 2>&1 &
           trap 'kill $! 2>/dev/null || true' EXIT
           for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          mkdir -p radar-screenshots
           node --input-type=module <<'JS'
           import {chromium} from '/tmp/radar-test/node_modules/playwright/index.mjs';
           import assert from 'node:assert/strict';
           const browser=await chromium.launch();
           try {
             for(const width of [390,768,1440]){
-              const page=await browser.newPage({viewport:{width,height:900}});
+              const page=await browser.newPage({viewport:{width,height:width===390?844:width===768?1024:900}});
               const errors=[],external=[],failed=[];
               page.on('pageerror',e=>errors.push(e.message));
               page.on('requestfailed',r=>failed.push(r.url()));
@@ -57,6 +58,15 @@ jobs:
               assert.equal(await page.locator('#saving').inputValue(),changed);
               await page.locator('#reset').click();
               assert.equal(await page.locator('#saving').inputValue(),'0');
+              for(const section of ['overview','calendar','debt','scenario']){
+                await page.locator('[data-page="'+section+'"]').click();
+                await page.evaluate(()=>window.scrollTo(0,0));
+                const metrics=await page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,tables:[...document.querySelectorAll('.tablewrap')].filter(e=>e.getClientRects().length).map(e=>{const before=e.scrollLeft;e.scrollLeft=e.scrollWidth;const moved=e.scrollLeft;e.scrollLeft=before;return {clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,moved,overflow:getComputedStyle(e).overflowX}})}));
+                console.log('SECTION',JSON.stringify({section,...metrics}));
+                await page.screenshot({path:'radar-screenshots/'+width+'-'+section+'.png',fullPage:true});
+                assert.ok(metrics.documentWidth<=width+1,'Overflow in '+section+' at '+width);
+                for(const t of metrics.tables)if(t.scrollWidth>t.clientWidth+1)assert.ok(t.moved>0 && ['auto','scroll'].includes(t.overflow),'Table cannot scroll in '+section);
+              }
               const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
               if(pageWidth>width+1){
                 const offenders=await page.evaluate(()=>[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,id:el.id,cls:typeof el.className==='string'?el.className:'',left:Math.round(r.left),right:Math.round(r.right),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth}}).filter(o=>o.right>innerWidth+1 || o.left< -1).sort((a,b)=>b.right-a.right).slice(0,30));
@@ -71,3 +81,11 @@ jobs:
             }
           }finally{await browser.close()}
           JS
+      - name: Upload visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-responsive-screenshots
+          path: radar-screenshots/
+          if-no-files-found: warn
+          retention-days: 7
