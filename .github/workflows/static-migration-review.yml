@@ -57,6 +57,8 @@ jobs:
               assert.equal(await page.locator('#saving').inputValue(),changed);
               await page.locator('#reset').click();
               assert.equal(await page.locator('#saving').inputValue(),'0');
+              const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
+              assert.ok(pageWidth<=width+1,'Horizontal page overflow: viewport '+width+', content '+pageWidth);
               assert.deepEqual(external,[]);
               assert.deepEqual(errors,[]);
               assert.deepEqual(failed,[]);
