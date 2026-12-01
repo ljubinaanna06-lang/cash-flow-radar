@@ -1,0 +1,183 @@
+name: Проверка автономной работы Cash Flow Radar
+on:
+  push:
+    branches: [reg-ru-migration-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.5'
+      - name: Install browser test tools
+        run: |
+          npm install --prefix /tmp/radar-test playwright@1.58.2
+          /tmp/radar-test/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test static application
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4173 --bind 127.0.0.1 >/tmp/radar-http.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          mkdir -p radar-screenshots
+          node --input-type=module <<'JS'
+          import {chromium} from '/tmp/radar-test/node_modules/playwright/index.mjs';
+          import assert from 'node:assert/strict';
+          const browser=await chromium.launch();
+          try {
+            for(const width of [390,768,1440]){
+              const page=await browser.newPage({viewport:{width,height:width===390?844:width===768?1024:900}});
+              const errors=[],external=[],failed=[];
+              page.on('pageerror',e=>errors.push(e.message));
+              page.on('requestfailed',r=>failed.push(r.url()));
+              page.on('response',r=>{if(r.status()>=400)failed.push(r.url()+': '+r.status())});
+              await page.route('**/*',r=>{if(new URL(r.request().url()).origin!=='http://127.0.0.1:4173'){external.push(r.request().url());return r.abort()}return r.continue()});
+              await page.goto('http://127.0.0.1:4173/',{waitUntil:'networkidle'});
+              assert.ok(await page.locator('#kpis').innerText());
+              for(const days of [30,180,90]){
+                await page.locator('#horizon button[data-days="'+days+'"]').click();
+                assert.ok(await page.locator('#horizon button[data-days="'+days+'"]').evaluate(e=>e.classList.contains('active')));
+                assert.ok(await page.locator('#chart svg').count());
+              }
+              await page.locator('[data-page="calendar"]').click();
+              assert.ok(await page.locator('#calRows tr').count()>0);
+              await page.locator('[data-page="debt"]').click();
+              assert.equal(await page.locator('#debtRows tr').count(),12);
+              await page.locator('[data-page="scenario"]').click();
+              const initial=await page.locator('#saving').inputValue();
+              const changed=initial==='10'?'15':'10';
+              await page.locator('#saving').evaluate((e,v)=>{e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))},changed);
+              assert.equal(await page.locator('#savingValue').innerText(),changed+'%');
+              await page.reload({waitUntil:'networkidle'});
+              await page.locator('[data-page="scenario"]').click();
+              assert.equal(await page.locator('#saving').inputValue(),changed);
+              await page.locator('#reset').click();
+              assert.equal(await page.locator('#saving').inputValue(),'0');
+              for(const section of ['overview','calendar','debt','scenario']){
+                await page.locator('[data-page="'+section+'"]').click();
+                await page.evaluate(()=>window.scrollTo(0,0));
+                const metrics=await page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,tables:[...document.querySelectorAll('.tablewrap')].filter(e=>e.getClientRects().length).map(e=>{const before=e.scrollLeft;e.scrollLeft=e.scrollWidth;const moved=e.scrollLeft;e.scrollLeft=before;return {clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,moved,overflow:getComputedStyle(e).overflowX}})}));
+                if(['calendar','debt'].includes(section)){
+                  assert.equal(await page.locator('#'+section+' .table-swipe-hint').isVisible(),width<=600);
+                }
+                if(section==='debt'){
+                  const positions=await page.locator('#debt thead th').evaluateAll(es=>es.slice(0,2).map(e=>getComputedStyle(e).position));
+                  assert.deepEqual(positions,['sticky',width<=600?'static':'sticky']);
+                }
+                console.log('SECTION',JSON.stringify({section,...metrics}));
+                await page.screenshot({path:'radar-screenshots/'+width+'-'+section+'.png',fullPage:true});
+                assert.ok(metrics.documentWidth<=width+1,'Overflow in '+section+' at '+width);
+                for(const t of metrics.tables)if(t.scrollWidth>t.clientWidth+1)assert.ok(t.moved>0 && ['auto','scroll'].includes(t.overflow),'Table cannot scroll in '+section);
+              }
+              if(width===1440){
+                const kpis=async()=>{const v=await page.locator('#kpis .kpi strong').allTextContents();return v.slice(0,5).map(s=>Number(s.replace(/[^0-9-]/g,'')))};
+                const baseline=[2400000,21500000,13277000,10623000,5352000];
+                assert.deepEqual(await kpis(),baseline);
+                await page.locator('[data-page="calendar"]').click();
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('in');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationAmount').fill('500000');
+                await page.locator('#operationName').fill('AUDIT receipt');
+                await page.locator('#operationParty').fill('DEMO audit');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,22000000,13277000,11123000,5852000]);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),[2400000,22000000,13277000,11123000,5852000]);
+                await page.locator('[data-page="calendar"]').click();
+                const row=page.locator('#calRows tr').filter({hasText:'AUDIT receipt'});
+                await row.locator('[data-edit]').click();
+                await page.locator('#operationAmount').fill('750000');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,22250000,13277000,11373000,6102000]);
+                page.once('dialog',d=>d.accept());
+                await row.locator('[data-delete]').click();
+                assert.deepEqual(await kpis(),baseline);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                await page.locator('[data-page="calendar"]').click();
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('out');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationAmount').fill('7000000');
+                await page.locator('#operationName').fill('AUDIT mandatory expense');
+                await page.locator('#operationParty').fill('DEMO audit');
+                await page.locator('#operationMandatory').check();
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.deepEqual(await kpis(),[2400000,21500000,20277000,3623000,-1648000]);
+                assert.equal(await page.locator('#radar').getAttribute('data-state'),'danger');
+                page.once('dialog',d=>d.accept());
+                await page.locator('#calRows tr').filter({hasText:'AUDIT mandatory expense'}).locator('[data-delete]').click();
+                assert.deepEqual(await kpis(),baseline);
+                console.log('FINANCIAL CRUD PASS: add, edit, delete, reload, cash gap, restore baseline');
+                await page.locator('#addOperation').click();
+                await page.locator('#operationKind').selectOption('in');
+                await page.locator('#operationDate').fill('2026-12-01');
+                await page.locator('#operationName').fill('<img src=x onerror="window.auditXss=1">');
+                await page.locator('#operationParty').fill('DEMO security');
+                for(const amount of ['0','-1','1.5','']){
+                  await page.locator('#operationAmount').fill(amount);
+                  assert.equal(await page.locator('#operationForm').evaluate(e=>e.checkValidity()),false);
+                  await page.locator('#operationForm button[type="submit"]').click();
+                  assert.ok(await page.locator('#operationDialog').isVisible());
+                  assert.deepEqual(await kpis(),baseline);
+                }
+                await page.locator('#operationAmount').fill('100');
+                await page.locator('#operationForm button[type="submit"]').click();
+                assert.equal(await page.locator('#calRows img').count(),0);
+                assert.equal(await page.evaluate(()=>window.auditXss),undefined);
+                assert.equal((await kpis())[3],baseline[3]+100);
+                const isolated=await browser.newPage();
+                try{
+                  await isolated.goto('http://127.0.0.1:4173/');
+                  assert.equal(await isolated.evaluate(()=>localStorage.getItem('cash-flow-radar-operations-v1')),null);
+                }finally{await isolated.close()}
+                page.once('dialog',d=>d.dismiss());
+                await page.locator('#resetDemo').click();
+                assert.equal((await kpis())[3],baseline[3]+100);
+                page.once('dialog',d=>d.accept());
+                await page.locator('#resetDemo').click();
+                assert.deepEqual(await kpis(),baseline);
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                await page.evaluate(()=>{
+                  const o={id:'USER-audit',kind:'in',date:'2026-12-01',amount:100,name:'Audit',party:'Demo',mandatory:false};
+                  localStorage.setItem('cash-flow-radar-operations-v1',JSON.stringify({edits:[],deleted:[],added:[o,o,{...o,id:'USER-invalid',date:'2026-02-30'}]}));
+                });
+                await page.reload({waitUntil:'networkidle'});
+                assert.equal((await kpis())[3],baseline[3]+100);
+                await page.evaluate(()=>localStorage.setItem('cash-flow-radar-operations-v1','{broken'));
+                await page.reload({waitUntil:'networkidle'});
+                assert.deepEqual(await kpis(),baseline);
+                page.once('dialog',d=>d.accept());
+                await page.locator('#resetDemo').click();
+                console.log('DEMO SAFETY PASS: invalid amounts, escaped HTML, isolated contexts, reset, duplicate IDs, invalid dates, malformed storage');
+
+              }
+              const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
+              if(pageWidth>width+1){
+                const offenders=await page.evaluate(()=>[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,id:el.id,cls:typeof el.className==='string'?el.className:'',left:Math.round(r.left),right:Math.round(r.right),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth}}).filter(o=>o.right>innerWidth+1 || o.left< -1).sort((a,b)=>b.right-a.right).slice(0,30));
+                console.log('OVERFLOW_OFFENDERS',JSON.stringify({width,pageWidth,offenders}));
+              }
+              assert.ok(pageWidth<=width+1,'Horizontal page overflow: viewport '+width+', content '+pageWidth);
+              assert.deepEqual(external,[]);
+              assert.deepEqual(errors,[]);
+              assert.deepEqual(failed,[]);
+              console.log(JSON.stringify({width,external,errors,failed,documentWidth:await page.evaluate(()=>document.documentElement.scrollWidth),scenarioPersistence:'PASS',navigation:'PASS'}));
+              await page.close();
+            }
+          }finally{await browser.close()}
+          JS
+      - name: Upload visual evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: radar-responsive-screenshots
+          path: radar-screenshots/
+          if-no-files-found: warn
+          retention-days: 7
