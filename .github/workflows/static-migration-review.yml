@@ -1,0 +1,67 @@
+name: Проверка автономной работы Cash Flow Radar
+on:
+  push:
+    branches: [reg-ru-migration-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.5'
+      - name: Install browser test tools
+        run: |
+          npm install --prefix /tmp/radar-test playwright@1.58.2
+          /tmp/radar-test/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test static application
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4173 --bind 127.0.0.1 >/tmp/radar-http.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          node --input-type=module <<'JS'
+          import {chromium} from '/tmp/radar-test/node_modules/playwright/index.mjs';
+          import assert from 'node:assert/strict';
+          const browser=await chromium.launch();
+          try {
+            for(const width of [390,768,1440]){
+              const page=await browser.newPage({viewport:{width,height:900}});
+              const errors=[],external=[],failed=[];
+              page.on('pageerror',e=>errors.push(e.message));
+              page.on('requestfailed',r=>failed.push(r.url()));
+              page.on('response',r=>{if(r.status()>=400)failed.push(r.url()+': '+r.status())});
+              await page.route('**/*',r=>{if(new URL(r.request().url()).origin!=='http://127.0.0.1:4173'){external.push(r.request().url());return r.abort()}return r.continue()});
+              await page.goto('http://127.0.0.1:4173/',{waitUntil:'networkidle'});
+              assert.ok(await page.locator('#kpis').innerText());
+              for(const days of [30,180,90]){
+                await page.locator('#horizon button[data-days="'+days+'"]').click();
+                assert.ok(await page.locator('#horizon button[data-days="'+days+'"]').evaluate(e=>e.classList.contains('active')));
+                assert.ok(await page.locator('#chart svg').count());
+              }
+              await page.locator('[data-page="calendar"]').click();
+              assert.ok(await page.locator('#calRows tr').count()>0);
+              await page.locator('[data-page="debt"]').click();
+              assert.equal(await page.locator('#debtRows tr').count(),12);
+              await page.locator('[data-page="scenario"]').click();
+              const initial=await page.locator('#saving').inputValue();
+              const changed=initial==='10'?'15':'10';
+              await page.locator('#saving').evaluate((e,v)=>{e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))},changed);
+              assert.equal(await page.locator('#savingValue').innerText(),changed+'%');
+              await page.reload({waitUntil:'networkidle'});
+              await page.locator('[data-page="scenario"]').click();
+              assert.equal(await page.locator('#saving').inputValue(),changed);
+              await page.locator('#reset').click();
+              assert.equal(await page.locator('#saving').inputValue(),'0');
+              assert.deepEqual(external,[]);
+              assert.deepEqual(errors,[]);
+              assert.deepEqual(failed,[]);
+              console.log(JSON.stringify({width,external,errors,failed,documentWidth:await page.evaluate(()=>document.documentElement.scrollWidth),scenarioPersistence:'PASS',navigation:'PASS'}));
+              await page.close();
+            }
+          }finally{await browser.close()}
+          JS
