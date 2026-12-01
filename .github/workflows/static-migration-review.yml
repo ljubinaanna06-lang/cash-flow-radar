@@ -62,6 +62,13 @@ jobs:
                 await page.locator('[data-page="'+section+'"]').click();
                 await page.evaluate(()=>window.scrollTo(0,0));
                 const metrics=await page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,tables:[...document.querySelectorAll('.tablewrap')].filter(e=>e.getClientRects().length).map(e=>{const before=e.scrollLeft;e.scrollLeft=e.scrollWidth;const moved=e.scrollLeft;e.scrollLeft=before;return {clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,moved,overflow:getComputedStyle(e).overflowX}})}));
+                if(['calendar','debt'].includes(section)){
+                  assert.equal(await page.locator('#'+section+' .table-swipe-hint').isVisible(),width<=600);
+                }
+                if(section==='debt'){
+                  const positions=await page.locator('#debt thead th').evaluateAll(es=>es.slice(0,2).map(e=>getComputedStyle(e).position));
+                  assert.deepEqual(positions,['sticky',width<=600?'static':'sticky']);
+                }
                 console.log('SECTION',JSON.stringify({section,...metrics}));
                 await page.screenshot({path:'radar-screenshots/'+width+'-'+section+'.png',fullPage:true});
                 assert.ok(metrics.documentWidth<=width+1,'Overflow in '+section+' at '+width);
