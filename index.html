@@ -12,6 +12,13 @@
 @media(max-width:1000px){#debt .debt-scroll th:nth-child(1),#debt .debt-scroll td:nth-child(1){width:200px;min-width:200px;max-width:200px}#debt .debt-scroll th:nth-child(2),#debt .debt-scroll td:nth-child(2){left:200px;width:175px;min-width:175px;max-width:175px}}
 @media(max-width:600px){#debt .debt-scroll th:nth-child(1),#debt .debt-scroll td:nth-child(1){width:145px;min-width:145px;max-width:145px}#debt .debt-scroll th:nth-child(2),#debt .debt-scroll td:nth-child(2){left:145px;width:135px;min-width:135px;max-width:135px}}
 
+/* Keep long native select options from forcing responsive grid columns wider. */
+#scenario .field select { display:block; width:100%; min-width:0; max-width:100%; }
+#scenario .controls { min-width:0; }
+#scenario .controls .panel { min-width:0; }
+@media(max-width:750px) {
+  #scenario .controls, #scenario .compare { display:grid; grid-template-columns:minmax(0,1fr); }
+}
 /* Keep the dashboard inside the viewport. Wide financial tables scroll in their own panels. */
 .layout, main, .content, .page, .panel, .controls, .controls > *, .kpis, .kpi, .hero, .top { min-width:0; }
 .panel, .kpi, .hero, .top, .note, .muted { overflow-wrap:anywhere; }
